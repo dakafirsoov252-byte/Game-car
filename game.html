@@ -683,5 +683,293 @@
       if (!state.running) return;
 
       state.time += dt;
+            const steer = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      const throttle = input.gas ? 1 : 0;
+      const brake = input.brake ? 1 : 0;
 
-      cons
+      updatePhysicsCar(player, dt, {
+        throttle,
+        brake,
+        steer,
+        handbrake: input.handbrake,
+        accel: 460,
+        brakeForce: 620,
+        reverseForce: 280,
+        maxSpeed: state.mode === 'highway' ? 560 : 420,
+        maxReverse: 150,
+        turnSpeed: 3.1
+      });
+
+      if (state.mode === 'highway') {
+        if (player.y < -132) {
+          player.y = -132;
+          player.vy = Math.max(0, player.vy);
+        }
+        if (player.y > 132) {
+          player.y = 132;
+          player.vy = Math.min(0, player.vy);
+        }
+        if (player.vx < 30) player.vx = 30;
+
+        state.distance += Math.max(0, player.vx) * dt * 0.12;
+
+        let maxCarX = player.x + 600;
+        for (const t of traffic) {
+          t.x += t.vx * dt;
+          if (t.x > maxCarX) maxCarX = t.x;
+
+          if (Math.abs(t.x - player.x) < 42 && Math.abs(t.y - player.y) < 20) {
+            triggerGameOver('Авария!', 'Столкновение с машиной в потоке');
+            return;
+          }
+        }
+        traffic = traffic.filter((t) => t.x > player.x - 500);
+        while (traffic.length < 8) {
+          maxCarX += 260 + Math.random() * 180;
+          spawnHighwayCar(maxCarX);
+        }
+
+        hudExtra.textContent = `Дистанция: ${Math.floor(state.distance)} м (Рекорд: ${state.bestHighway} м) • ${state.fps} FPS`;
+      } else if (state.mode === 'cops') {
+        for (const cop of cops) {
+          cop.phase += dt * 12;
+          const dx = player.x - cop.x;
+          const dy = player.y - cop.y;
+          const targetAngle = Math.atan2(dy, dx);
+          let diff = targetAngle - cop.angle;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+
+          const copSteer = Math.max(-1, Math.min(1, diff * 2.2));
+          updatePhysicsCar(cop, dt, {
+            throttle: 0.92,
+            brake: 0,
+            steer: copSteer,
+            handbrake: Math.abs(diff) > 1.35 && cop.speed > 210,
+            accel: 390,
+            brakeForce: 450,
+            reverseForce: 180,
+            maxSpeed: cop.maxSpeed,
+            maxReverse: 110,
+            turnSpeed: 2.65
+          });
+
+          if (Math.hypot(player.x - cop.x, player.y - cop.y) < 28) {
+            triggerGameOver('Пойман!', 'Патрульная машина заблокировала вас');
+            return;
+          }
+        }
+        hudExtra.textContent = `Время: ${state.time.toFixed(1)} с • Копов: ${cops.length} • ${state.fps} FPS`;
+      } else {
+        hudExtra.textContent = `Свободный режим • ${state.fps} FPS`;
+      }
+
+      const kmh = Math.round(player.speed * 0.36);
+      hudSpeed.textContent = `${kmh} км/ч`;
+
+      const camCfg = CAMERA_MODES[camIndex];
+      const targetX = player.x + player.vx * camCfg.lead;
+      const targetY = player.y + player.vy * camCfg.lead;
+      const smooth = camCfg.id === 'locked' ? 18 : 7.5;
+      const factor = 1 - Math.exp(-smooth * dt);
+
+      cam.x += (targetX - cam.x) * factor;
+      cam.y += (targetY - cam.y) * factor;
+      cam.zoom += (camCfg.zoom - cam.zoom) * factor;
+    }
+
+    function drawCity(viewW, viewH) {
+      const halfW = (viewW * 0.5) / cam.zoom + 160;
+      const halfH = (viewH * 0.5) / cam.zoom + 160;
+      const minX = Math.floor((cam.x - halfW) / BLOCK_SIZE) * BLOCK_SIZE;
+      const maxX = Math.floor((cam.x + halfW) / BLOCK_SIZE) * BLOCK_SIZE;
+      const minY = Math.floor((cam.y - halfH) / BLOCK_SIZE) * BLOCK_SIZE;
+      const maxY = Math.floor((cam.y + halfH) / BLOCK_SIZE) * BLOCK_SIZE;
+
+      ctx.fillStyle = '#252b36';
+      ctx.fillRect(cam.x - halfW, cam.y - halfH, halfW * 2, halfH * 2);
+
+      for (let bx = minX; bx <= maxX; bx += BLOCK_SIZE) {
+        for (let by = minY; by <= maxY; by += BLOCK_SIZE) {
+          const pad = ROAD_WIDTH * 0.5;
+          const lotX = bx + pad;
+          const lotY = by + pad;
+          const lotSize = BLOCK_SIZE - ROAD_WIDTH;
+
+          ctx.fillStyle = '#3b4352';
+          ctx.fillRect(lotX, lotY, lotSize, lotSize);
+
+          const hash = Math.abs(Math.sin(bx * 12.9898 + by * 78.233)) * 43758.5453;
+          const variant = Math.floor((hash - Math.floor(hash)) * 3);
+
+          if (variant === 0) {
+            ctx.fillStyle = '#1b222e';
+            ctx.fillRect(lotX + 24, lotY + 24, lotSize - 48, lotSize - 48);
+            ctx.strokeStyle = '#4e5d75';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(lotX + 24, lotY + 24, lotSize - 48, lotSize - 48);
+          } else if (variant === 1) {
+            ctx.fillStyle = '#2b593f';
+            ctx.fillRect(lotX + 18, lotY + 18, lotSize - 36, lotSize - 36);
+            ctx.fillStyle = '#3d7a56';
+            ctx.beginPath();
+            ctx.arc(lotX + lotSize * 0.35, lotY + lotSize * 0.4, 24, 0, Math.PI * 2);
+            ctx.arc(lotX + lotSize * 0.68, lotY + lotSize * 0.62, 28, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.fillStyle = '#2d3545';
+            ctx.fillRect(lotX + 22, lotY + 22, lotSize - 44, lotSize - 44);
+          }
+
+          ctx.strokeStyle = 'rgba(255, 214, 102, 0.45)';
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([18, 18]);
+
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx + BLOCK_SIZE, by);
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx, by + BLOCK_SIZE);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+
+    function drawHighway(viewW, viewH) {
+      const halfW = (viewW * 0.5) / cam.zoom + 240;
+      const startX = Math.floor((cam.x - halfW) / 100) * 100;
+      const endX = cam.x + halfW;
+
+      ctx.fillStyle = '#2b593f';
+      ctx.fillRect(startX, -2000, endX - startX, 1840);
+      ctx.fillRect(startX, 160, endX - startX, 1840);
+
+      ctx.fillStyle = '#242933';
+      ctx.fillRect(startX, -160, endX - startX, 320);
+
+      ctx.fillStyle = '#e63946';
+      ctx.fillRect(startX, -156, endX - startX, 5);
+      ctx.fillRect(startX, 151, endX - startX, 5);
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([28, 26]);
+      for (const yLine of [-64, 0, 64]) {
+        ctx.beginPath();
+        ctx.moveTo(startX, yLine);
+        ctx.lineTo(endX, yLine);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    function drawCar(car, isCop = false) {
+      ctx.save();
+      ctx.translate(car.x, car.y);
+      ctx.rotate(car.angle);
+
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      ctx.fillRect(-car.w * 0.5 + 3, -car.h * 0.5 + 4, car.w, car.h);
+
+      ctx.fillStyle = '#11141a';
+      ctx.fillRect(-15, -car.h * 0.5 - 2, 10, 4);
+      ctx.fillRect(6, -car.h * 0.5 - 2, 10, 4);
+      ctx.fillRect(-15, car.h * 0.5 - 2, 10, 4);
+      ctx.fillRect(6, car.h * 0.5 - 2, 10, 4);
+
+      ctx.fillStyle = car.color || (isCop ? '#f8f9fa' : '#ff4d5a');
+      ctx.beginPath();
+      ctx.roundRect(-car.w * 0.5, -car.h * 0.5, car.w, car.h, 6);
+      ctx.fill();
+
+      ctx.fillStyle = isCop ? '#1d3557' : (car.accent || '#ffd166');
+      ctx.fillRect(-10, -car.h * 0.34, 20, car.h * 0.68);
+
+      ctx.fillStyle = '#141c27';
+      ctx.fillRect(5, -car.h * 0.36, 8, car.h * 0.72);
+      ctx.fillRect(-15, -car.h * 0.34, 5, car.h * 0.68);
+
+      ctx.fillStyle = '#fff3b0';
+      ctx.fillRect(car.w * 0.5 - 2, -car.h * 0.38, 3, 5);
+      ctx.fillRect(car.w * 0.5 - 2, car.h * 0.38 - 5, 3, 5);
+
+      if (isCop) {
+        const flash = Math.sin(state.time * 18 + (car.phase || 0)) > 0;
+        ctx.fillStyle = flash ? '#ff2a55' : '#2ec4ff';
+        ctx.fillRect(-4, -5, 8, 10);
+      }
+
+      ctx.restore();
+    }
+
+    function render() {
+      const viewW = window.innerWidth;
+      const viewH = window.innerHeight;
+
+      ctx.fillStyle = '#141923';
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      ctx.save();
+      ctx.translate(viewW * 0.5, viewH * 0.5);
+      ctx.scale(cam.zoom, cam.zoom);
+      ctx.translate(-cam.x, -cam.y);
+
+      if (state.mode === 'highway') {
+        drawHighway(viewW, viewH);
+      } else {
+        drawCity(viewW, viewH);
+      }
+
+      for (const s of skidMarks) {
+        ctx.save();
+        ctx.translate(s.x, s.y);
+        ctx.rotate(s.angle);
+        ctx.fillStyle = `rgba(10, 12, 16, ${s.alpha})`;
+        ctx.fillRect(-5, -2, 10, 4);
+        ctx.restore();
+      }
+
+      if (state.mode === 'highway') {
+        for (const t of traffic) {
+          drawCar(t, false);
+        }
+      }
+
+      drawCar(player, false);
+
+      if (state.mode === 'cops') {
+        for (const c of cops) {
+          drawCar(c, true);
+        }
+      }
+
+      for (const p of particles) {
+        const alpha = Math.max(0, (p.life / p.maxLife) * 0.35);
+        ctx.fillStyle = `rgba(215, 224, 235, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+
+    let lastTime = performance.now();
+    function loop(now) {
+      const rawDt = (now - lastTime) / 1000;
+      lastTime = now;
+      const dt = Math.min(rawDt, 0.05);
+
+      update(dt);
+      render();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
+
